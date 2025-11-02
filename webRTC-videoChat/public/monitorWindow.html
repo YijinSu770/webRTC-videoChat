@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TEST Room Creator</title>
+</head>
+<body>
+    <div id="entry-modal">
+        <!-- <input type="text" id="room-input" placeholder="Enter Room ID">
+        <button onclick="joinRoom()">Join Room</button> -->
+    </div>
+    <div id="notification" hidden></div>
+    <video id="local-video" autoplay muted></video>
+    <!-- <video id="remote-video" autoplay></video> -->
+    <!-- <button id="hangup" onclick="hangup()">Hangup</button> -->
+    
+    <script src="https://cdn.jsdelivr.net/npm/peerjs@1.3.2/dist/peerjs.min.js"></script>
+    <script src="https://cdn.socket.io/4.0.1/socket.io.min.js"></script>
+    <script>
+        const PREFIX = "DELTA";
+        const SUFFIX = "MEET";
+        let roomId = "UMI0C";
+        let peerId;
+        let peer;
+        let socket;
+        let localStream;
+
+        const socketServerURL = 'wss://103.1.221.48:443';
+        const turnConfig = {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                {
+                    urls: 'turn:103.1.221.48:3478',
+                    username: 'lqf',
+                    credential: '123456'
+                }
+            ]
+        };
+        // 因為沒聲音所以可以直接撥放
+        joinRoom()
+
+        function joinRoom() {
+            // const room = document.getElementById("room-input").value.trim();
+            // if (room === "") {
+            //     alert("Please enter a room number");
+            //     return;
+            // }
+            // roomId = PREFIX + room + SUFFIX;
+          
+            
+            peer = new Peer({ config: turnConfig });
+            initializePeer();
+        }
+
+        function initializePeer() {
+            peer.on('open', function(id) {
+                peerId = id;
+                hideModal();
+                navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+                    .then(function(stream) {
+                        localStream = stream;
+                        setLocalStream(localStream);
+                        // notify("Waiting for peer to join.");
+                        setupSocket();
+                    })
+                    .catch(function(error) {
+                        console.error("Error accessing media devices.", error);
+                        notify("Error accessing media devices.");
+                    });
+            });
+
+            peer.on('call', function(call) {
+                console.log("on");
+                call.answer(localStream);
+                console.log("on 1");
+                call.on('stream', function(remoteStream) {
+                    // setRemoteStream(remoteStream);
+                });
+                console.log("on 2");
+                call.on('error', function(error) {
+                    console.error("Call error:", error);
+                    notify("Call error.");
+                });
+            });
+
+            peer.on('error', function(error) {
+                console.error("Peer error:", error);
+                notify("Peer error.");
+            });
+        }
+
+        function setupSocket() {
+            socket = io(socketServerURL);
+            socket.emit('join', { roomID: roomId, peerID: peerId });
+
+            socket.on('ready', function() {
+                console.log(`Creator 進入 ${roomId} 房間`);
+            });
+
+            socket.on("user-connected", function(peerID) {
+                callPeer(peerID);
+            });
+
+            socket.on('offer', async function(desc) {
+                if (!peer) {
+                    console.error("Peer is not initialized");
+                    return;
+                }
+                await peer.setRemoteDescription(new RTCSessionDescription(desc));
+                const answer = await peer.createAnswer();
+                await peer.setLocalDescription(answer);
+                socket.emit('answer', { roomID: roomId, description: peer.localDescription });
+            });
+
+            socket.on('answer', async function(desc) {
+                if (!peer) {
+                    console.error("Peer is not initialized");
+                    return;
+                }
+                await peer.setRemoteDescription(new RTCSessionDescription(desc));
+            });
+
+            socket.on('ice_candidate', async function(candidate) {
+                try {
+                    await peer.addIceCandidate(new RTCIceCandidate(candidate));
+                } catch (error) {
+                    console.error('Error adding received ice candidate', error);
+                    notify("Error adding ICE candidate.");
+                }
+            });
+
+            socket.on('connect_error', function(error) {
+                console.error("Socket connection error:", error);
+                notify("Socket connection error.");
+            });
+
+            peer.on('icecandidate', function(event) {
+                if (event.candidate) {
+                    socket.emit('ice_candidate', { roomID: roomId, candidate: event.candidate });
+                }
+            });
+
+            peer.on('disconnected', hangup);
+        }
+
+        function setLocalStream(stream) {
+            const video = document.getElementById("local-video");
+            video.srcObject = stream;
+            video.muted = true;
+            video.play().catch(function(error) {
+                console.error("Error playing local video:", error);
+                notify("Error playing local video.");
+            });
+        }
+
+        function setRemoteStream(stream) {
+          const video = document.getElementById("remote-video");
+            video.srcObject= stream;
+            video.play().catch(function(error) {
+                console.error("Error playing remote video:", error);
+            });
+        }
+
+        function hideModal() {
+            document.getElementById("entry-modal").hidden = true;
+        }
+
+        function notify(message) {
+            const notification = document.getElementById("notification");
+            notification.innerHTML = message;
+            notification.hidden = false;
+            setTimeout(function() {
+                notification.hidden = true;
+            }, 3000);
+        }
+
+        function callPeer(peerID) {
+            const call = peer.call(peerID, localStream);
+            call.on('stream', function(remoteStream) {
+                setRemoteStream(remoteStream);
+            });
+            call.on('error', function(error) {
+                console.error("Call error:", error);
+                notify("Call error.");
+            });
+        }
+
+        function hangup() {
+            if (peer) {
+                peer.disconnect();
+                peer.destroy();
+            }
+            if (socket) {
+                socket.emit('hangup', { roomID: roomId });
+                socket.close();
+            }
+            document.getElementById("remote-video").srcObject = null;
+            document.getElementById("local-video").srcObject = null;
+            notify("Call ended");
+        }
+    </script>
+</body>
+</html>
